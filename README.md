@@ -81,7 +81,19 @@ The task reads PHP `session.save_handler` and the Silverstripe session save hand
 
 **`PasswordExpirationMiddleware`**
 
-The task does not edit project config. It reports whether `SilverStripe\Security\PasswordExpirationMiddleware` is on the Director middleware stack:
+The task does not edit project config. It reports whether `SilverStripe\Security\PasswordExpirationMiddleware` is on the Director middleware stack. That stack is an Injector property of `Director`, not `Director::config()`. The check reads `Injector::inst()->get(Director::class)->getMiddlewares()` and, if that list is empty, the Director service spec (`properties.Middlewares`).
+
+Enable it in `app/_config/password-expiry.yml`:
+
+```yaml
+SilverStripe\Core\Injector\Injector:
+  SilverStripe\Control\Director:
+    properties:
+      Middlewares:
+        PasswordExpirationMiddleware: '%$SilverStripe\Security\PasswordExpirationMiddleware'
+SilverStripe\Security\PasswordExpirationMiddleware:
+  default_redirect: /Security/changepassword
+```
 
 | `password_expiration_middleware` | Meaning |
 | --- | --- |
@@ -94,7 +106,7 @@ On 4.13+ and 5, enable the middleware (it is part of the framework `coresecurity
 
 **Versions**
 
-Silverstripe 4 and 5 are the supported majors. The shell reads the major from the framework `composer.json` when it can. Any other major stops the script before PHP boots. `unknown` is allowed through to the kernel boot, which still has to be a real 4 or 5 project (`vendor/bin/sake` and the autoloader).
+Silverstripe 4 and 5 are the supported majors. Before PHP boots, the shell reads the major from `vendor/silverstripe/framework/composer.json` and, when that file has no numeric version, from `silverstripe/framework` in `composer.lock`. It uses that only to stop on a major other than 4 or 5. The reported `silverstripe_major` is the leading number of `silverstripe_version` (so `5.3.24` is major `5`). `unknown` is allowed through to the kernel boot, which still has to be a real 4 or 5 project (`vendor/bin/sake` and the autoloader).
 
 **Dry run**
 
@@ -106,7 +118,7 @@ Stdout is `key=value` lines. There are no passwords, hashes, tokens, emails, or 
 
 | Key | Meaning |
 | --- | --- |
-| `silverstripe_major` | `4`, `5`, or `unknown`, from the shell before PHP boots |
+| `silverstripe_major` | `4`, `5`, or `unknown`. Leading number of `silverstripe_version` (`5.3.24` is `5`). |
 | `silverstripe_version` | Framework version string the PHP task detected, or `unknown` |
 | `dry_run` | `true` or `false` |
 | `members_found` | Members in the database |

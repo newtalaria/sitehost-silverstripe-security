@@ -75,4 +75,17 @@ final class ExpireMemberPasswordsSupport
 
         return 'unknown';
     }
+
+    /**
+     * Leading major from a framework version such as 5.3.24, v5.3.24, or c4.13.0.
+     */
+    public static function majorFromVersion(string $version): string
+    {
+        $normalized = ltrim($version, 'vVcC');
+        if (preg_match('/^(\d+)/', $normalized, $matches)) {
+            return $matches[1];
+        }
+
+        return 'unknown';
+    }
 }

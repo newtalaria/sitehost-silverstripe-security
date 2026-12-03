@@ -27,16 +27,39 @@ if [[ ! -f "${SITEHOST_APP_PATH}/vendor/autoload.php" ]]; then
 fi
 
 silverstripe_major="unknown"
-if [[ -f "${SITEHOST_APP_PATH}/vendor/silverstripe/framework/composer.json" ]]; then
+if [[ -f "${SITEHOST_APP_PATH}/vendor/silverstripe/framework/composer.json" || -f "${SITEHOST_APP_PATH}/composer.lock" ]]; then
   # shellcheck disable=SC2016
   silverstripe_major="$(php -r '
-    $j = json_decode(file_get_contents($argv[1]), true);
-    $v = $j["version"] ?? ($j["extra"]["branch-alias"]["dev-main"] ?? "unknown");
-    if (preg_match("/^(\d+)/", (string)$v, $m)) { echo $m[1]; exit; }
+    $major = static function ($v): string {
+      $v = ltrim((string) $v, "vVcC");
+      return preg_match("/^(\d+)/", $v, $m) ? $m[1] : "";
+    };
+    $json = $argv[1] . "/vendor/silverstripe/framework/composer.json";
+    if (is_file($json)) {
+      $j = json_decode((string) file_get_contents($json), true);
+      if (is_array($j)) {
+        $v = $j["version"] ?? ($j["extra"]["branch-alias"]["dev-main"] ?? "");
+        $found = $major($v);
+        if ($found !== "") { echo $found; exit; }
+      }
+    }
+    $lock = $argv[1] . "/composer.lock";
+    if (is_file($lock)) {
+      $data = json_decode((string) file_get_contents($lock), true);
+      if (is_array($data)) {
+        foreach (["packages", "packages-dev"] as $section) {
+          foreach ($data[$section] ?? [] as $package) {
+            if (!is_array($package)) { continue; }
+            if (($package["name"] ?? "") !== "silverstripe/framework") { continue; }
+            $found = $major($package["version"] ?? "");
+            if ($found !== "") { echo $found; exit; }
+          }
+        }
+      }
+    }
     echo "unknown";
-  ' "${SITEHOST_APP_PATH}/vendor/silverstripe/framework/composer.json" 2>/dev/null || echo "unknown")"
+  ' "$SITEHOST_APP_PATH" 2>/dev/null || echo "unknown")"
 fi
-printf 'silverstripe_major=%s\n' "$silverstripe_major"
 
 if [[ "$silverstripe_major" != "4" && "$silverstripe_major" != "5" && "$silverstripe_major" != "unknown" ]]; then
   echo "Unsupported Silverstripe major version: ${silverstripe_major}. Expected 4 or 5." >&2
