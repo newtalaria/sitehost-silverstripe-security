@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Write a one-line remote command that runs a bash script on the container.
+# Password expiry uses build-remote-payload.sh, which also embeds the PHP sources.
 set -euo pipefail
 
 if [[ "$#" -lt 2 ]]; then
@@ -25,26 +26,28 @@ cleanup() {
 }
 trap cleanup EXIT
 
-parts=()
-base="$(basename "$src")"
-if [[ -f "${src_dir}/lib.sh" && "$base" != "lib.sh" ]]; then
-  parts+=("${src_dir}/lib.sh")
-fi
-if [[ -f "${src_dir}/remote-password-expire-payload.sh" && "$base" == "remote-password-expire.sh" ]]; then
-  parts+=("${src_dir}/remote-password-expire-payload.sh")
-fi
-if [[ "${#parts[@]}" -gt 0 ]]; then
-  cat "${parts[@]}" "$src" > "$body"
-else
-  cat "$src" > "$body"
-fi
+# A missing trailing newline glues the next file onto the last token. A closing
+# brace then stops being its own word and the function stays open until EOF.
+append_part() {
+  cat "$1"
+  printf '\n'
+}
+
+{
+  for name in "$@"; do
+    printf 'export %s=%q\n' "$name" "${!name-}"
+  done
+  base="$(basename "$src")"
+  if [[ -f "${src_dir}/lib.sh" && "$base" != "lib.sh" ]]; then
+    append_part "${src_dir}/lib.sh"
+  fi
+  if [[ -f "${src_dir}/remote-password-expire-payload.sh" && "$base" == "remote-password-expire.sh" ]]; then
+    append_part "${src_dir}/remote-password-expire-payload.sh"
+  fi
+  append_part "$src"
+} > "$body"
+
+bash -n "$body"
 
 encoded="$(base64 < "$body" | tr -d '\n')"
-exports=""
-for name in "$@"; do
-  value="${!name-}"
-  escaped="${value//\'/\'\\\'\'}"
-  exports+="export ${name}='${escaped}'; "
-done
-
-printf "/bin/bash -c 'set -o pipefail; %secho %s | base64 -d | /bin/bash'\n" "$exports" "$encoded" > "$dest"
+printf "/bin/bash -c 'set -o pipefail; printf %%s %s | base64 -d | /bin/bash'\n" "$encoded" > "$dest"
