@@ -4,7 +4,7 @@ Operational security workflows for Silverstripe sites on SiteHost containers. Th
 
 Pin `@v1` once this repository is tagged (or pin a commit SHA until then).
 
-Reusable workflow runs check out **this repository** at `github.job_workflow_sha` (the commit of the reusable workflow you pin on `uses: …/password-expire.yml@…`), or `github.sha` when you run **workflow_dispatch** in this repository. Callers do not supply this repository in their own checkout.
+Reusable workflow runs check out **this repository** using the `toolkit_ref` input (default `main`). When you pin the workflow to a commit SHA, pass the same ref as `toolkit_ref` so `actions/ssh` and the PHP payloads match that pin.
 
 SSH, secret names, GitHub environment layout, and variable names match [sitehost-silverstripe](https://github.com/newtalaria/sitehost-silverstripe). Database credentials stay on the container; this toolkit never reads `SS_DATABASE_*` in GitHub Actions.
 
@@ -111,6 +111,7 @@ jobs:
       confirm: ${{ inputs.confirm }}
       exclude_emails: ${{ inputs.exclude_emails }}
       allow_sessions_untouched: ${{ inputs.allow_sessions_untouched }}
+      toolkit_ref: <same-commit-sha-as-workflow-pin>
     secrets:
       SITEHOST_SSH_PRIVATE_KEY: ${{ secrets.SITEHOST_SSH_PRIVATE_KEY }}
 ```
