@@ -23,7 +23,7 @@ jobs:
           shellcheck --severity=warning test/*.sh
 
       - name: PHP syntax check
-        run: php -l php/ExpireMemberPasswordsSupport.php && php -l php/ExpireAllMemberPasswords.php
+        run: php -l php/ExpireMemberPasswordsSupport.php && php -l php/ExpireMemberSessionSupport.php && php -l php/ExpireAllMemberPasswords.php
 
       - name: PHP fixture tests
         run: php test/expire-support.test.php

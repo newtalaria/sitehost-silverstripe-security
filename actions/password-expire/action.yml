@@ -18,6 +18,10 @@ inputs:
     description: Optional comma or newline separated member emails to exclude.
     required: false
     default: ""
+  allow_sessions_untouched:
+    description: Allow a live run when the session handler is not file-based.
+    required: false
+    default: "false"
 outputs:
   report:
     description: Key=value lines from the remote task (counts only).
@@ -81,12 +85,13 @@ runs:
       env:
         PASSWORD_EXPIRE_DRY_RUN: ${{ inputs.dry_run }}
         PASSWORD_EXPIRE_EXCLUDE_EMAILS: ${{ inputs.exclude_emails }}
+        PASSWORD_EXPIRE_ALLOW_SESSIONS_UNTOUCHED: ${{ inputs.allow_sessions_untouched }}
         SITEHOST_APP_PATH: ${{ env.SITEHOST_APP_PATH }}
       with:
         script: remote-password-expire.sh
         command_timeout: 15m
         capture_stdout: "true"
-        env_names: SITEHOST_APP_PATH PASSWORD_EXPIRE_DRY_RUN PASSWORD_EXPIRE_EXCLUDE_EMAILS
+        env_names: SITEHOST_APP_PATH PASSWORD_EXPIRE_DRY_RUN PASSWORD_EXPIRE_EXCLUDE_EMAILS PASSWORD_EXPIRE_ALLOW_SESSIONS_UNTOUCHED
 
     - name: Write job summary
       shell: bash

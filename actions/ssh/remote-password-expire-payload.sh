@@ -11,6 +11,12 @@ install_security_php_scripts() {
     echo "Could not decode the support PHP payload." >&2
     exit 1
   fi
+  if [[ -n "${SECURITY_PHP_SESSION_B64:-}" ]]; then
+    if ! echo "$SECURITY_PHP_SESSION_B64" | base64 -d > "${SECURITY_PHP_DIR}/ExpireMemberSessionSupport.php"; then
+      echo "Could not decode the session PHP payload." >&2
+      exit 1
+    fi
+  fi
   if ! echo "$SECURITY_PHP_MAIN_B64" | base64 -d > "${SECURITY_PHP_DIR}/ExpireAllMemberPasswords.php"; then
     echo "Could not decode the task PHP payload." >&2
     exit 1

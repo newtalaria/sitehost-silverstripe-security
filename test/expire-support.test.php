@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 require dirname(__DIR__) . '/php/ExpireMemberPasswordsSupport.php';
+require dirname(__DIR__) . '/php/ExpireMemberSessionSupport.php';
 
 function assert_true(bool $value, string $message): void
 {
@@ -37,6 +38,23 @@ assert_true(
 assert_true(
     ExpireMemberPasswordsSupport::pickFrameworkVersion(['c4.13.0', '5.2.0']) === 'c4.13.0',
     'pick framework version'
+);
+
+assert_true(
+    ExpireMemberSessionSupport::parseSessionSavePath('2;700;/var/lib/php/sessions') === '/var/lib/php/sessions',
+    'parse session save path'
+);
+assert_true(
+    ExpireMemberSessionSupport::fileHandlerSupported('files', null),
+    'native files supported'
+);
+assert_true(
+    !ExpireMemberSessionSupport::fileHandlerSupported('redis', null),
+    'redis unsupported'
+);
+assert_true(
+    !ExpireMemberSessionSupport::fileHandlerSupported('user', 'SilverStripe\\Session\\RedisSessionHandler'),
+    'custom redis class unsupported'
 );
 
 fwrite(STDOUT, "All expire-support tests passed.\n");

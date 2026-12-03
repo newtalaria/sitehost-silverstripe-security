@@ -58,11 +58,13 @@ runs:
         if [[ "$SCRIPT_NAME" == "remote-password-expire.sh" ]]; then
           repo_root="$(cd "$GITHUB_ACTION_PATH/../.." && pwd)"
           support_b64="$(base64 -w0 "${repo_root}/php/ExpireMemberPasswordsSupport.php" | tr -d '\n')"
+          session_b64="$(base64 -w0 "${repo_root}/php/ExpireMemberSessionSupport.php" | tr -d '\n')"
           main_b64="$(base64 -w0 "${repo_root}/php/ExpireAllMemberPasswords.php" | tr -d '\n')"
           body="$(mktemp)"
           {
             cat "$GITHUB_ACTION_PATH/lib.sh"
             printf 'SECURITY_PHP_SUPPORT_B64=%q\n' "$support_b64"
+            printf 'SECURITY_PHP_SESSION_B64=%q\n' "$session_b64"
             printf 'SECURITY_PHP_MAIN_B64=%q\n' "$main_b64"
             cat "$GITHUB_ACTION_PATH/remote-password-expire-payload.sh"
             cat "$GITHUB_ACTION_PATH/remote-password-expire.sh"

@@ -9,108 +9,258 @@ declare(strict_types=1);
  */
 
 require __DIR__ . '/ExpireMemberPasswordsSupport.php';
+require __DIR__ . '/ExpireMemberSessionSupport.php';
 
+use SilverStripe\Control\Director;
+use SilverStripe\Control\Session;
 use SilverStripe\Core\CoreKernel;
+use SilverStripe\Core\Path;
 use SilverStripe\ORM\DataObject;
 use SilverStripe\Security\Member;
+use SilverStripe\Security\PasswordExpirationMiddleware;
 use SilverStripe\Security\RememberLoginHash;
 
 final class ExpireAllMemberPasswords
 {
     private bool $dryRun;
 
+    private bool $allowSessionsUntouched;
+
     /** @var list<string> */
     private array $excludeEmails;
 
-    public function __construct(bool $dryRun, string $excludeRaw)
+    public function __construct(bool $dryRun, string $excludeRaw, bool $allowSessionsUntouched)
     {
         $this->dryRun = $dryRun;
+        $this->allowSessionsUntouched = $allowSessionsUntouched;
         $this->excludeEmails = ExpireMemberPasswordsSupport::parseExcludeEmails($excludeRaw);
     }
 
     public function run(): void
     {
-        $this->assertSilverstripeProject();
+        /** @var array<string, int|string|bool> $report */
+        $report = [
+            'silverstripe_version' => 'unknown',
+            'dry_run' => $this->dryRun,
+            'members_found' => 0,
+            'members_expired' => 0,
+            'members_excluded' => 0,
+            'members_failed' => 0,
+            'remember_hashes_before' => 0,
+            'remember_hashes_cleared' => 0,
+            'sessions_cleared' => 0,
+            'session_handler' => 'unknown',
+            'session_invalidation_supported' => false,
+            'password_expiration_middleware' => 'unknown',
+            'verification_passed' => false,
+        ];
 
-        $kernel = new CoreKernel(getcwd() ?: '.');
-        $kernel->boot();
+        try {
+            $this->assertSilverstripeProject();
 
-        $frameworkVersion = $this->detectFrameworkVersion();
-        $expiryDate = date('Y-m-d', strtotime('-1 day'));
+            $kernel = new CoreKernel(getcwd() ?: '.');
+            $kernel->boot();
 
-        $members = Member::get();
-        $membersFound = (int) $members->count();
+            $report['silverstripe_version'] = $this->detectFrameworkVersion();
+            $report['password_expiration_middleware'] = $this->detectPasswordExpirationMiddleware();
 
-        $membersExcluded = 0;
-        $membersExpired = 0;
-        $rememberBefore = (int) RememberLoginHash::get()->count();
+            $expiryDate = date('Y-m-d', strtotime('-1 day'));
 
-        foreach ($members as $member) {
-            if (!$member instanceof Member || !$member->exists()) {
-                continue;
-            }
-            $email = (string) $member->Email;
-            if (ExpireMemberPasswordsSupport::isExcluded($email, $this->excludeEmails)) {
-                $membersExcluded++;
-                continue;
-            }
+            $members = Member::get();
+            $report['members_found'] = (int) $members->count();
 
-            if (!$this->dryRun) {
-                $member->PasswordExpiry = $expiryDate;
-                $member->AutoLoginHash = '';
-                $member->AutoLoginExpired = '2000-01-01 00:00:00';
-                if (method_exists($member, 'regenerateTempID')) {
-                    $member->regenerateTempID();
+            /** @var list<int> $expiredMemberIds */
+            $expiredMemberIds = [];
+
+            $rememberBefore = (int) RememberLoginHash::get()->count();
+            $report['remember_hashes_before'] = $rememberBefore;
+
+            foreach ($members as $member) {
+                if (!$member instanceof Member || !$member->exists()) {
+                    continue;
                 }
-                $member->write();
+                $email = (string) $member->Email;
+                if (ExpireMemberPasswordsSupport::isExcluded($email, $this->excludeEmails)) {
+                    $report['members_excluded']++;
+                    continue;
+                }
+
+                if ($this->dryRun) {
+                    $report['members_expired']++;
+                    $expiredMemberIds[] = (int) $member->ID;
+                    continue;
+                }
+
+                try {
+                    $member->PasswordExpiry = $expiryDate;
+                    $member->AutoLoginHash = '';
+                    $member->AutoLoginExpired = '2000-01-01 00:00:00';
+                    if (method_exists($member, 'regenerateTempID')) {
+                        $member->regenerateTempID();
+                    }
+                    $member->write();
+                    $report['members_expired']++;
+                    $expiredMemberIds[] = (int) $member->ID;
+                } catch (Throwable $e) {
+                    $report['members_failed']++;
+                    fwrite(STDERR, "member_write_failed=1\n");
+                }
             }
-            $membersExpired++;
+
+            $report['remember_hashes_cleared'] = $this->clearRememberHashes(
+                $expiredMemberIds,
+                $rememberBefore
+            );
+
+            if ($report['members_failed'] === 0) {
+                DataObject::flush_and_destroy_cache();
+            }
+
+            $sessionResult = $this->invalidateSessions();
+            $report['session_handler'] = $sessionResult['handler'];
+            $report['session_invalidation_supported'] = $sessionResult['supported'];
+            $report['sessions_cleared'] = $sessionResult['cleared'];
+
+            $report['verification_passed'] = $this->verify(
+                (int) $report['members_found'],
+                (int) $report['members_excluded'],
+                (int) $report['members_expired'],
+                (int) $report['members_failed'],
+                $expiredMemberIds,
+                (int) $report['remember_hashes_before'],
+                (int) $report['remember_hashes_cleared'],
+                $sessionResult
+            );
+        } catch (Throwable $e) {
+            fwrite(STDERR, 'task_error=1' . "\n");
+            $report['verification_passed'] = false;
+        } finally {
+            $this->printReport($report);
         }
 
-        $rememberCleared = 0;
-        if (!$this->dryRun) {
-            $rememberCleared = $rememberBefore;
-            if ($rememberBefore > 0) {
-                RememberLoginHash::get()->removeAll();
-            }
-            DataObject::flush_and_destroy_cache();
-        } else {
-            $rememberCleared = $rememberBefore;
-        }
-
-        $verificationPassed = $this->verify(
-            $membersFound,
-            $membersExcluded,
-            $membersExpired,
-            $expiryDate,
-            $rememberBefore,
-            $rememberCleared
-        );
-
-        $this->printLine('silverstripe_version=' . $frameworkVersion);
-        $this->printLine('dry_run=' . ($this->dryRun ? 'true' : 'false'));
-        $this->printLine('members_found=' . $membersFound);
-        $this->printLine('members_expired=' . $membersExpired);
-        $this->printLine('members_excluded=' . $membersExcluded);
-        $this->printLine('remember_hashes_before=' . $rememberBefore);
-        $this->printLine('remember_hashes_cleared=' . $rememberCleared);
-        $this->printLine('verification_passed=' . ($verificationPassed ? 'true' : 'false'));
-
-        if (!$verificationPassed && !$this->dryRun) {
+        if (!$report['verification_passed'] && !$this->dryRun) {
             exit(1);
         }
+    }
+
+    /**
+     * @param list<int> $expiredMemberIds
+     */
+    private function clearRememberHashes(array $expiredMemberIds, int $rememberBefore): int
+    {
+        if ($rememberBefore === 0 || $expiredMemberIds === []) {
+            return 0;
+        }
+        $query = RememberLoginHash::get()->filter('MemberID', $expiredMemberIds);
+        $toClear = (int) $query->count();
+        if (!$this->dryRun && $toClear > 0) {
+            $query->removeAll();
+        }
+
+        return $toClear;
+    }
+
+    /**
+     * @return array{handler: string, supported: bool, cleared: int}
+     */
+    private function invalidateSessions(): array
+    {
+        $iniHandler = (string) ini_get('session.save_handler');
+        $handlerClass = null;
+        try {
+            $saveHandler = Session::getSaveHandler();
+            if ($saveHandler !== null) {
+                $handlerClass = $saveHandler::class;
+            }
+        } catch (Throwable $e) {
+            $handlerClass = null;
+        }
+
+        $supported = ExpireMemberSessionSupport::fileHandlerSupported($iniHandler, $handlerClass);
+        $handler = $handlerClass !== null
+            ? ExpireMemberSessionSupport::classifySaveHandlerClass($handlerClass)
+            : ExpireMemberSessionSupport::classifyIniHandler($iniHandler);
+
+        if (!$supported) {
+            if (!$this->dryRun && !$this->allowSessionsUntouched) {
+                fwrite(STDERR, "session_handler_unsupported=1\n");
+            }
+            if ($this->dryRun) {
+                return ['handler' => $handler, 'supported' => false, 'cleared' => 0];
+            }
+
+            return ['handler' => $handler, 'supported' => false, 'cleared' => 0];
+        }
+
+        $savePath = $this->resolveSessionSavePath();
+        $cleared = ExpireMemberSessionSupport::clearSessFilesInTree($savePath, $this->dryRun);
+
+        return ['handler' => 'files', 'supported' => true, 'cleared' => $cleared];
+    }
+
+    private function resolveSessionSavePath(): string
+    {
+        $path = ExpireMemberSessionSupport::parseSessionSavePath((string) ini_get('session.save_path'));
+
+        if (class_exists(Session::class)) {
+            $ssPath = Session::config()->get('session_store_path');
+            if (is_string($ssPath) && $ssPath !== '') {
+                $path = $ssPath;
+            }
+        }
+
+        $envPath = getenv('SS_SESSION_SAVE_PATH') ?: getenv('PHP_SESSION_SAVE_PATH');
+        if (is_string($envPath) && $envPath !== '') {
+            $path = ExpireMemberSessionSupport::parseSessionSavePath($envPath);
+        }
+
+        if ($path === '') {
+            $path = sys_get_temp_dir();
+        }
+
+        $root = getcwd() ?: '.';
+        if ($path[0] !== '/' && $path[0] !== '\\') {
+            $path = Path::join($root, $path);
+        }
+
+        return $path;
+    }
+
+    private function detectPasswordExpirationMiddleware(): string
+    {
+        if (!class_exists(PasswordExpirationMiddleware::class)) {
+            return 'unavailable';
+        }
+        try {
+            $middlewares = Director::config()->get('Middlewares');
+            if (!is_array($middlewares)) {
+                return 'disabled';
+            }
+            foreach (array_keys($middlewares) as $key) {
+                if (stripos((string) $key, 'PasswordExpiration') !== false) {
+                    return 'enabled';
+                }
+            }
+            foreach ($middlewares as $middleware) {
+                if (is_object($middleware) && $middleware instanceof PasswordExpirationMiddleware) {
+                    return 'enabled';
+                }
+            }
+        } catch (Throwable $e) {
+            return 'unknown';
+        }
+
+        return 'disabled';
     }
 
     private function assertSilverstripeProject(): void
     {
         $root = getcwd();
         if ($root === false || !is_file($root . '/vendor/autoload.php')) {
-            fwrite(STDERR, "No Silverstripe project: vendor/autoload.php is missing.\n");
-            exit(1);
+            throw new RuntimeException('No vendor/autoload.php');
         }
         if (!is_file($root . '/vendor/bin/sake') && !is_dir($root . '/vendor/silverstripe/framework')) {
-            fwrite(STDERR, "No Silverstripe framework installation found under vendor.\n");
-            exit(1);
+            throw new RuntimeException('No Silverstripe framework');
         }
         require_once $root . '/vendor/autoload.php';
     }
@@ -144,26 +294,33 @@ final class ExpireAllMemberPasswords
                     $candidates[] = (string) $provider->getVersion('silverstripe/framework');
                 }
             } catch (Throwable $e) {
-                // Version is optional metadata for the summary.
+                // Optional metadata.
             }
         }
 
         return ExpireMemberPasswordsSupport::pickFrameworkVersion($candidates);
     }
 
-  /**
-   * @return bool verification result
-   */
+    /**
+     * @param list<int> $expiredMemberIds
+     * @param array{handler: string, supported: bool, cleared: int} $sessionResult
+     */
     private function verify(
         int $membersFound,
         int $membersExcluded,
         int $membersExpired,
-        string $expiryDate,
+        int $membersFailed,
+        array $expiredMemberIds,
         int $rememberBefore,
-        int $rememberCleared
+        int $rememberCleared,
+        array $sessionResult
     ): bool {
         if ($this->dryRun) {
             return true;
+        }
+
+        if ($membersFailed > 0) {
+            return false;
         }
 
         $target = $membersFound - $membersExcluded;
@@ -171,16 +328,37 @@ final class ExpireAllMemberPasswords
             return false;
         }
 
+        if ($rememberCleared > $rememberBefore) {
+            return false;
+        }
+
+        /** @var list<int> $excludedIds */
+        $excludedIds = [];
+        foreach (Member::get() as $member) {
+            if (!$member instanceof Member) {
+                continue;
+            }
+            if (ExpireMemberPasswordsSupport::isExcluded((string) $member->Email, $this->excludeEmails)) {
+                $excludedIds[] = (int) $member->ID;
+            }
+        }
+
         $rememberAfter = (int) RememberLoginHash::get()->count();
-        if ($rememberBefore > 0 && $rememberAfter !== 0) {
+        $rememberForExcluded = $excludedIds === []
+            ? 0
+            : (int) RememberLoginHash::get()->filter('MemberID', $excludedIds)->count();
+
+        if ($rememberAfter !== $rememberForExcluded) {
             return false;
         }
 
-        if ($rememberCleared !== $rememberBefore) {
-            return false;
+        if ($expiredMemberIds !== [] && $rememberCleared > 0) {
+            $leftOnExpired = (int) RememberLoginHash::get()->filter('MemberID', $expiredMemberIds)->count();
+            if ($leftOnExpired !== 0) {
+                return false;
+            }
         }
 
-        // Spot-check: every non-excluded member should report expired.
         foreach (Member::get() as $member) {
             if (!$member instanceof Member) {
                 continue;
@@ -193,7 +371,24 @@ final class ExpireAllMemberPasswords
             }
         }
 
+        if (!$sessionResult['supported'] && !$this->allowSessionsUntouched) {
+            return false;
+        }
+
         return true;
+    }
+
+    /**
+     * @param array<string, int|string|bool> $report
+     */
+    private function printReport(array $report): void
+    {
+        foreach ($report as $key => $value) {
+            if (is_bool($value)) {
+                $value = $value ? 'true' : 'false';
+            }
+            $this->printLine($key . '=' . $value);
+        }
     }
 
     private function printLine(string $line): void
@@ -204,5 +399,10 @@ final class ExpireAllMemberPasswords
 
 $dryRun = in_array(strtolower(getenv('PASSWORD_EXPIRE_DRY_RUN') ?: 'true'), ['1', 'true', 'yes'], true);
 $exclude = getenv('PASSWORD_EXPIRE_EXCLUDE_EMAILS') ?: '';
+$allowSessionsUntouched = in_array(
+    strtolower(getenv('PASSWORD_EXPIRE_ALLOW_SESSIONS_UNTOUCHED') ?: 'false'),
+    ['1', 'true', 'yes'],
+    true
+);
 
-(new ExpireAllMemberPasswords($dryRun, $exclude))->run();
+(new ExpireAllMemberPasswords($dryRun, $exclude, $allowSessionsUntouched))->run();
