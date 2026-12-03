@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install shellcheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck php-cli
+
+      - name: Shellcheck
+        run: |
+          shellcheck actions/ssh/*.sh
+          shellcheck --severity=warning test/*.sh
+
+      - name: PHP syntax check
+        run: php -l php/ExpireMemberPasswordsSupport.php && php -l php/ExpireMemberSessionSupport.php && php -l php/ExpireAllMemberPasswords.php
+
+      - name: PHP fixture tests
+        run: php test/expire-support.test.php
+
+      - name: Guard script tests
+        run: bash test/guard.test.sh
+
+      - name: Install actionlint
+        env:
+          ACTIONLINT_VERSION: "1.7.12"
+        run: |
+          set -euo pipefail
+          curl -fsSL -o actionlint.tar.gz \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          tar -xzf actionlint.tar.gz actionlint
+          sudo mv actionlint /usr/local/bin/actionlint
+
+      - name: actionlint
+        run: actionlint -color
