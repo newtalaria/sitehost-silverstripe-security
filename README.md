@@ -64,7 +64,7 @@ For each `Member`, the task classifies the email against `exclude_emails` (comma
 - `PasswordExpiry` is set to yesterday (site-local `Y-m-d`). Silverstripe treats a date on or before today as expired.
 - `AutoLoginHash` is cleared and `AutoLoginExpired` is set to `2000-01-01 00:00:00`. If the Member class has `regenerateTempID()`, that runs too.
 - The member is written inside its own try/catch. A failure increments `members_failed` and the loop continues. The log line is `member_write_failed=1` with no email address.
-- `RememberLoginHash` rows whose `MemberID` is one of those members are removed. Excluded members keep their remember-me rows.
+- `RememberLoginHash` rows are removed unless the `MemberID` is an excluded member. That includes rows for expired members and orphaned rows whose member no longer exists (`MemberID` missing or not in the Member table). Excluded members keep their remember-me rows.
 
 **Excluded**
 
@@ -110,7 +110,9 @@ Silverstripe 4 and 5 are the supported majors. Before PHP boots, the shell reads
 
 **Dry run**
 
-`dry_run: true` (the default) writes nothing. It still counts members, exclusions, remember-me rows that *would* be removed, and `sess_*` files that *would* be deleted. `verification_passed` is true on a dry run that reaches the report. A live run re-reads members and remember-me rows afterwards. Verification fails if any write failed, the expired count does not match `members_found - members_excluded`, a remember-me row remains on an expired member, an excluded member lost a remember-me row, a non-excluded member is not password-expired, or sessions are unsupported and `allow_sessions_untouched` is not set. A failed live verification exits non-zero. The job summary step also exits non-zero in that case.
+`dry_run: true` (the default) writes nothing. It still counts members, exclusions, remember-me rows that *would* be removed (expired members and orphans), and `sess_*` files that *would* be deleted. `verification_passed` is true on a dry run that reaches the report. A live run re-reads members and remember-me rows afterwards. The rows that should be gone are every `RememberLoginHash` whose member is not excluded. Rows that should remain are exactly the excluded members' rows, counted before deletion. Verification fails when the counts after the run do not match that, when any write failed, when `members_expired` is not `members_found - members_excluded`, when a non-excluded member is not password-expired, or when sessions are unsupported and `allow_sessions_untouched` is not set. `sessions_cleared=0` with the file handler is a pass: there were no `sess_*` files. Each failed check is printed as `verification_failures`, for example `remember_hashes_remaining:1`. Tokens are counts only. A failed live verification exits non-zero. The job summary step also exits non-zero in that case.
+
+A second live run, after every non-excluded password is already expired and the extra remember-me rows are already gone, changes the same fields again and passes. It does not treat "already expired" or "no session files" as a failure.
 
 ## Output is counts only
 
@@ -126,11 +128,12 @@ Stdout is `key=value` lines. There are no passwords, hashes, tokens, emails, or 
 | `members_excluded` | Members skipped because of `exclude_emails` |
 | `members_failed` | Members whose `write()` threw |
 | `remember_hashes_before` | `RememberLoginHash` rows before the run |
-| `remember_hashes_cleared` | Rows removed, or that a live run would remove |
+| `remember_hashes_cleared` | Rows removed, or that a live run would remove. Includes orphans, not only rows for members expired in this run. |
 | `sessions_cleared` | `sess_*` files deleted, or that a live run would delete |
 | `session_handler` | `files`, `redis`, `database`, `memcached`, `custom`, or `unknown` |
 | `session_invalidation_supported` | `true` only for the file handler |
 | `password_expiration_middleware` | `enabled`, `disabled`, `unavailable`, or `unknown` |
+| `verification_failures` | Empty when the live checks passed. Otherwise comma-separated `check:count` tokens, such as `remember_hashes_remaining:1`. No emails or other member data. |
 | `verification_passed` | `true` or `false` |
 
 `members_expired` on a dry run is how many members *would* be expired. It is not a write.
