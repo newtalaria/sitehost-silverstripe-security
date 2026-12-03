@@ -13,7 +13,9 @@ require __DIR__ . '/ExpireMemberSessionSupport.php';
 
 use SilverStripe\Control\Director;
 use SilverStripe\Control\Session;
+use SilverStripe\Core\Config\Config;
 use SilverStripe\Core\CoreKernel;
+use SilverStripe\Core\Injector\Injector;
 use SilverStripe\Core\Path;
 use SilverStripe\ORM\DataObject;
 use SilverStripe\Security\Member;
@@ -41,6 +43,7 @@ final class ExpireAllMemberPasswords
         /** @var array<string, int|string|bool> $report */
         $report = [
             'silverstripe_version' => 'unknown',
+            'silverstripe_major' => 'unknown',
             'dry_run' => $this->dryRun,
             'members_found' => 0,
             'members_expired' => 0,
@@ -56,12 +59,16 @@ final class ExpireAllMemberPasswords
         ];
 
         try {
+            $this->prepareCliRequest();
             $this->assertSilverstripeProject();
 
             $kernel = new CoreKernel(getcwd() ?: '.');
             $kernel->boot();
 
             $report['silverstripe_version'] = $this->detectFrameworkVersion();
+            $report['silverstripe_major'] = ExpireMemberPasswordsSupport::majorFromVersion(
+                (string) $report['silverstripe_version']
+            );
             $report['password_expiration_middleware'] = $this->detectPasswordExpirationMiddleware();
 
             $expiryDate = date('Y-m-d', strtotime('-1 day'));
@@ -226,23 +233,50 @@ final class ExpireAllMemberPasswords
         return $path;
     }
 
+    /**
+     * Vendor _config.php files read $_SERVER during CLI boot. Silverstripe's
+     * kernel does not set a request, so an unset REQUEST_URI becomes a warning
+     * on stdout and lands in the counts report.
+     */
+    private function prepareCliRequest(): void
+    {
+        $_SERVER['REQUEST_URI'] ??= '/';
+        if (isset($_SERVER['HTTP_HOST']) && $_SERVER['HTTP_HOST'] !== '') {
+            return;
+        }
+        $siteUrl = getenv('SITEHOST_SITE_URL');
+        if (!is_string($siteUrl) || $siteUrl === '') {
+            return;
+        }
+        $host = parse_url($siteUrl, PHP_URL_HOST);
+        if (!is_string($host) || $host === '') {
+            $host = parse_url('https://' . ltrim($siteUrl, '/'), PHP_URL_HOST);
+        }
+        if (is_string($host) && $host !== '') {
+            $_SERVER['HTTP_HOST'] = $host;
+        }
+    }
+
     private function detectPasswordExpirationMiddleware(): string
     {
         if (!class_exists(PasswordExpirationMiddleware::class)) {
             return 'unavailable';
         }
         try {
-            $middlewares = Director::config()->get('Middlewares');
-            if (!is_array($middlewares)) {
-                return 'disabled';
+            $lists = [];
+            $fromDirector = $this->middlewaresFromDirectorInstance();
+            if ($fromDirector !== null) {
+                $lists[] = $fromDirector;
             }
-            foreach (array_keys($middlewares) as $key) {
-                if (stripos((string) $key, 'PasswordExpiration') !== false) {
-                    return 'enabled';
-                }
+            $fromSpec = $this->middlewaresFromInjectorSpec();
+            if ($fromSpec !== null) {
+                $lists[] = $fromSpec;
             }
-            foreach ($middlewares as $middleware) {
-                if (is_object($middleware) && $middleware instanceof PasswordExpirationMiddleware) {
+            if ($lists === []) {
+                return 'unknown';
+            }
+            foreach ($lists as $middlewares) {
+                if ($this->middlewareListEnablesPasswordExpiration($middlewares)) {
                     return 'enabled';
                 }
             }
@@ -251,6 +285,96 @@ final class ExpireAllMemberPasswords
         }
 
         return 'disabled';
+    }
+
+    /**
+     * @return array<mixed>|null
+     */
+    private function middlewaresFromDirectorInstance(): ?array
+    {
+        if (!class_exists(Injector::class)) {
+            return null;
+        }
+        try {
+            $director = Injector::inst()->get(Director::class);
+        } catch (Throwable $e) {
+            return null;
+        }
+        if (!is_object($director) || !method_exists($director, 'getMiddlewares')) {
+            return null;
+        }
+        $middlewares = $director->getMiddlewares();
+
+        return is_array($middlewares) ? $middlewares : null;
+    }
+
+    /**
+     * Injector properties are not on Director::config(). The site YAML that
+     * enables PasswordExpirationMiddleware lives on the Director service spec.
+     *
+     * @return array<mixed>|null
+     */
+    private function middlewaresFromInjectorSpec(): ?array
+    {
+        $candidates = [];
+        if (class_exists(Injector::class)) {
+            try {
+                $injector = Injector::inst();
+                if (method_exists($injector, 'getServiceSpec')) {
+                    $candidates[] = $injector->getServiceSpec(Director::class);
+                }
+            } catch (Throwable $e) {
+                // Spec lookup is the fallback when the Director instance has no list.
+            }
+        }
+        if (class_exists(Config::class) && class_exists(Injector::class)) {
+            try {
+                $candidates[] = Config::inst()->get(Injector::class, Director::class);
+            } catch (Throwable $e) {
+                // Config is the same YAML when the service spec is not registered yet.
+            }
+        }
+
+        $empty = null;
+        foreach ($candidates as $spec) {
+            if (!is_array($spec)) {
+                continue;
+            }
+            $properties = $spec['properties'] ?? null;
+            if (!is_array($properties)) {
+                continue;
+            }
+            $middlewares = $properties['Middlewares'] ?? null;
+            if (!is_array($middlewares)) {
+                continue;
+            }
+            if ($middlewares !== []) {
+                return $middlewares;
+            }
+            $empty ??= $middlewares;
+        }
+
+        return $empty;
+    }
+
+    /**
+     * @param array<mixed> $middlewares
+     */
+    private function middlewareListEnablesPasswordExpiration(array $middlewares): bool
+    {
+        foreach ($middlewares as $key => $middleware) {
+            if (stripos((string) $key, 'PasswordExpiration') !== false) {
+                return true;
+            }
+            if (is_object($middleware) && $middleware instanceof PasswordExpirationMiddleware) {
+                return true;
+            }
+            if (is_string($middleware) && stripos($middleware, 'PasswordExpiration') !== false) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function assertSilverstripeProject(): void
