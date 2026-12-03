@@ -6,7 +6,7 @@ Use it after a security incident: a leaked database, a stolen admin session, a c
 
 Database credentials stay on the container. The workflow never reads `SS_DATABASE_*` in GitHub Actions. PHP boots the site's own Silverstripe kernel and uses whatever database configuration that site already has.
 
-Pin a commit SHA. Do not point production at a moving branch. This repository has to stay **public**: a private repository cannot be called as a reusable workflow from another organisation (GitHub reports `workflow was not found`).
+Call it at `@v1`. That lightweight tag moves to the latest non-breaking commit on `main`. A breaking change is published as `v2` and does not move `v1`. To freeze one revision, pin a commit SHA and set `toolkit_ref` to the same SHA. This repository has to stay **public**: a private repository cannot be called as a reusable workflow from another organisation (GitHub reports `workflow was not found`).
 
 SSH setting names match [sitehost-silverstripe](https://github.com/newtalaria/sitehost-silverstripe).
 
@@ -25,7 +25,7 @@ Two ways to start the same workflow file, `.github/workflows/password-expire.yml
 - **`workflow_call`** from a site repository. The site repo holds a short caller workflow. It does not vendor this toolkit.
 - **`workflow_dispatch`** from the Actions tab of this repository (or from a caller that itself uses `workflow_dispatch`).
 
-A called workflow does not automatically have this repository checked out. `uses: ./actions/ssh` would point at the **caller** workspace. The expire job checks this repository out itself, into `_sitehost-silverstripe-security`, at the ref in `toolkit_ref`, then runs `./_sitehost-silverstripe-security/actions/ssh`.
+A called workflow does not automatically have this repository checked out. `uses: ./actions/ssh` would point at the **caller** workspace. The expire job checks this repository out itself, into `_sitehost-silverstripe-security`, at `toolkit_ref` (default `v1`), then runs `./_sitehost-silverstripe-security/actions/ssh`.
 
 `actions/ssh` is a composite action with three scripts:
 
@@ -179,9 +179,11 @@ On the `production` environment, enable **required reviewers**. The expire job d
 
 ## Caller workflow
 
-Put this file in the site repository, for example `.github/workflows/force-password-change.yml`. Replace **both** copies of `<commit-sha>` with the same full 40-character commit from **this** repository before you commit the file. `uses: …@<commit-sha>` selects which copy of `password-expire.yml` GitHub loads. `toolkit_ref` selects which commit is checked out for `actions/ssh` and the PHP files. They are different knobs. If you pin the workflow and leave `toolkit_ref` at its default `main`, a later push to `main` changes the script that runs while the workflow file stays old. If you set them to different SHAs, the guard you read and the PHP that runs are not the same revision.
+Put this file in the site repository, for example `.github/workflows/force-password-change.yml`.
 
-`github.sha` inside the called workflow is the **caller** commit. `github.job_workflow_sha` has been empty on calls we actually ran, and a checkout of this repo at the caller's SHA fails because that object is not in this repository (`not our ref`). Passing `toolkit_ref` is the ref that works.
+The recommended ref is `@v1`. Do not pass `toolkit_ref`. Each push to `main` in this repository force-moves the lightweight `v1` tag onto that commit (`.github/workflows/release-v1.yml`). `v1` tracks the latest non-breaking `main`. A breaking change is released as `v2` and leaves `v1` where it is. Callers move to it by changing `@v1` to `@v2` when they are ready.
+
+`uses: …@v1` selects the workflow file on that tag. `toolkit_ref` defaults to `v1`, so the checkout of `actions/ssh` and the PHP files is the same commit. Omitting `toolkit_ref` is what keeps those two in step. `github.sha` inside the called workflow is the **caller** commit, and `github.job_workflow_sha` has been empty on calls we actually ran. Checking this repository out at the caller's SHA fails with `not our ref`. The default `v1` checkout is what avoids that.
 
 ```yaml
 name: Force password change
@@ -222,6 +224,22 @@ permissions:
 
 jobs:
   expire:
+    uses: newtalaria/sitehost-silverstripe-security/.github/workflows/password-expire.yml@v1
+    with:
+      environment: ${{ inputs.environment }}
+      dry_run: ${{ inputs.dry_run }}
+      confirm: ${{ inputs.confirm }}
+      exclude_emails: ${{ inputs.exclude_emails }}
+      allow_sessions_untouched: ${{ inputs.allow_sessions_untouched }}
+    secrets:
+      SITEHOST_SSH_PRIVATE_KEY: ${{ secrets.SITEHOST_SSH_PRIVATE_KEY }}
+```
+
+To freeze a site on one revision instead of following `v1`, pin a full commit SHA in **both** places. `uses: …@<commit-sha>` selects the workflow file. `toolkit_ref` selects the checkout of `actions/ssh` and the PHP. If they differ, the guard you read and the PHP that runs are not the same revision.
+
+```yaml
+jobs:
+  expire:
     uses: newtalaria/sitehost-silverstripe-security/.github/workflows/password-expire.yml@<commit-sha>
     with:
       environment: ${{ inputs.environment }}
@@ -234,17 +252,9 @@ jobs:
       SITEHOST_SSH_PRIVATE_KEY: ${{ secrets.SITEHOST_SSH_PRIVATE_KEY }}
 ```
 
-Example, once you have chosen the commit: if the SHA is `92464a49d1b35ea1442f43b73135d41977c1c25c`, both the `uses` line and `toolkit_ref` are that exact string. Not `92464a49` in one place and `main` in the other.
+Replace both copies of `<commit-sha>` with the same 40-character SHA (`git rev-parse HEAD` on the commit you want). A short SHA is easy to mistype twice.
 
-To print the SHA you intend to run, from a clone of this repository:
-
-```bash
-git rev-parse HEAD
-```
-
-Use the full line. Short SHAs are easy to mix up when you paste them twice.
-
-Running **Force password change** from the Actions tab of **this** repository uses the workflow file on the branch you pick in the UI. `toolkit_ref` still defaults to `main`. Type the same SHA or branch into `toolkit_ref` when the workflow file and the toolkit checkout must match.
+Running **Force password change** from the Actions tab of **this** repository uses the workflow file on the branch you pick in the UI. `toolkit_ref` defaults to `v1`. Leave it at that default to follow the tag, or type a SHA when the checkout must be that commit.
 
 There is also a composite action at `actions/password-expire` for a job that already checked this repository out and already exported the SiteHost variables. Prefer the reusable workflow above for site repositories. The composite action resolves `./actions/ssh` from whatever repo the job checked out, which is the wrong repo if you have not checked out this toolkit.
 
@@ -257,7 +267,7 @@ There is also a composite action at `actions/password-expire` for a job that alr
 | `confirm` | workflow input | caller `with:` | when `dry_run` is false | Must equal `environment` exactly. A live run with any other value stops in the guard job. |
 | `exclude_emails` | workflow input | caller `with:` | no | Emails to skip for password expiry and remember-me removal. Comma, space, or newline separated. |
 | `allow_sessions_untouched` | workflow input | caller `with:` | no, default `false` | Live runs only. Allow success when sessions are not files on disk. |
-| `toolkit_ref` | workflow input | caller `with:` | no, default `main` | Git ref of **this** repository to check out for `actions/ssh` and the PHP files. Set it to the same commit as the `uses` pin. |
+| `toolkit_ref` | workflow input | caller `with:` | no, default `v1` | Git ref of **this** repository to check out for `actions/ssh` and the PHP files. Leave it unset when `uses` is `@v1`. Set a full SHA, the same as the `uses` pin, to freeze a revision. |
 | `SITEHOST_SSH_PRIVATE_KEY` | secret | organisation, passed by the caller | yes | Actions SSH private key. |
 | `SITEHOST_SSH_HOST` | variable | organisation | yes | SSH host. |
 | `SITEHOST_SSH_HOST_FINGERPRINT` | variable | organisation | yes | `SHA256:…` host key fingerprint. |
@@ -303,7 +313,7 @@ An early version of the workflow used `uses: ./actions/ssh`. In a `workflow_call
 
 `github.job_workflow_sha` was empty on the called job, so a checkout ref of `github.job_workflow_sha || github.sha` became `github.sha`. That SHA belongs to the caller repository. `actions/checkout` of **this** repository at the caller's commit fails because the object is not in this repo (the message you see is `not our ref`). `github.workflow_sha` is the wrong context for the same reason: it follows the caller workflow file.
 
-The workflow no longer reads those contexts. The caller passes `toolkit_ref`, and the checkout ref is `inputs.toolkit_ref` (default `main`). Set `toolkit_ref` to the same full SHA as `uses: …@SHA`. A default of `main` is only coherent when the `uses` pin is also `main`, which is not a pin.
+The workflow no longer reads those contexts. Checkout uses `inputs.toolkit_ref`, which defaults to `v1`. A caller of `@v1` that omits `toolkit_ref` checks out that same tag. For a strict pin, set `toolkit_ref` to the same full SHA as `uses: …@SHA`.
 
 ### `/bin/bash: line 115: syntax error: unexpected end of file`
 
@@ -329,15 +339,19 @@ The entrypoint uses `set -e` and `pipefail`. When drone-ssh exits non-zero (the 
 
 This action does not use that input. It runs drone-ssh 1.8.1 itself, then writes `stdout` to `GITHUB_OUTPUT` with a random `SSHOUT…` delimiter. The closing delimiter is written before the step returns the remote status, so a failed remote command still leaves a valid output and the log still shows the remote error.
 
-## How to update the pin
+## How versions move
 
-1. On this repository, choose the commit you want sites to run. `git rev-parse HEAD` on that commit, or copy the full SHA from the commit page. Read the diff since the SHA you run today. This toolkit changes production passwords; do not bump the pin blindly.
-2. In the **site** repository, edit the caller workflow. Change the `uses` ref and `toolkit_ref` to that **same** full SHA. Do not update only one of them. Do not replace a SHA with `main` or a tag you have not created.
-3. Open a pull request in the site repository. The diff should show two identical SHA changes and nothing else, unless you are also changing inputs.
-4. Merge, then run a **dry run on test** with the new pin before any live run. Confirm the summary still shows `dry_run=true` and a sensible `members_found`.
-5. Live-run test only if the dry run matches what you expect. Production stays on the old pin until test has been checked.
+Callers of `@v1` do not repin. Merge to `main` in this repository. `.github/workflows/release-v1.yml` runs `git tag -f v1 $GITHUB_SHA` and `git push -f origin refs/tags/v1`, so the lightweight `v1` tag points at that commit. The next run of a caller that uses `@v1` and does not set `toolkit_ref` loads that workflow file and checks out that same commit.
 
-There is no floating `@v1` tag until this repository publishes one. When a tag exists, moving the tag does not move callers who pinned a SHA. That is the point of the SHA.
+`v1` is the non-breaking line. A breaking change does not move `v1`. It is published as `v2`. Callers stay on `@v1` until they choose to change the `uses` ref to `@v2`.
+
+To freeze a site on one revision instead of following `v1`:
+
+1. Choose the full SHA (`git rev-parse HEAD` on that commit, or copy it from the commit page). Read the diff. This toolkit changes production passwords.
+2. In the site repository, set `uses: …password-expire.yml@<sha>` and `toolkit_ref: <sha>` to that same SHA. Do not update only one of them.
+3. Open a pull request. Dry-run on test before any live run. Confirm the summary still shows `dry_run=true` and a sensible `members_found`.
+
+A caller pinned to a SHA does not move when `v1` moves. That is the point of the SHA.
 
 ## Development
 

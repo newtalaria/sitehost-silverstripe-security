@@ -1,0 +1,23 @@
+# Move the floating v1 tag to the commit that just landed on main.
+# Callers of password-expire.yml@v1 follow this tag. Breaking changes use v2.
+
+name: Move v1 tag
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Move v1 to this commit
+        run: git tag -f v1 "$GITHUB_SHA" && git push -f origin refs/tags/v1
