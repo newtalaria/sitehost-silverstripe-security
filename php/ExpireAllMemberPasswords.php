@@ -55,6 +55,7 @@ final class ExpireAllMemberPasswords
             'session_handler' => 'unknown',
             'session_invalidation_supported' => false,
             'password_expiration_middleware' => 'unknown',
+            'verification_failures' => '',
             'verification_passed' => false,
         ];
 
@@ -78,6 +79,8 @@ final class ExpireAllMemberPasswords
 
             /** @var list<int> $expiredMemberIds */
             $expiredMemberIds = [];
+            /** @var list<int> $excludedMemberIds */
+            $excludedMemberIds = [];
 
             $rememberBefore = (int) RememberLoginHash::get()->count();
             $report['remember_hashes_before'] = $rememberBefore;
@@ -89,6 +92,7 @@ final class ExpireAllMemberPasswords
                 $email = (string) $member->Email;
                 if (ExpireMemberPasswordsSupport::isExcluded($email, $this->excludeEmails)) {
                     $report['members_excluded']++;
+                    $excludedMemberIds[] = (int) $member->ID;
                     continue;
                 }
 
@@ -114,32 +118,33 @@ final class ExpireAllMemberPasswords
                 }
             }
 
-            $report['remember_hashes_cleared'] = $this->clearRememberHashes(
-                $expiredMemberIds,
-                $rememberBefore
-            );
+            $hashResult = $this->clearRememberHashes($excludedMemberIds, $rememberBefore);
+            $report['remember_hashes_cleared'] = $hashResult['cleared'];
 
-            if ($report['members_failed'] === 0) {
-                DataObject::flush_and_destroy_cache();
-            }
+            DataObject::flush_and_destroy_cache();
 
             $sessionResult = $this->invalidateSessions();
             $report['session_handler'] = $sessionResult['handler'];
             $report['session_invalidation_supported'] = $sessionResult['supported'];
             $report['sessions_cleared'] = $sessionResult['cleared'];
 
-            $report['verification_passed'] = $this->verify(
+            $failures = $this->verify(
                 (int) $report['members_found'],
                 (int) $report['members_excluded'],
                 (int) $report['members_expired'],
                 (int) $report['members_failed'],
                 $expiredMemberIds,
+                $excludedMemberIds,
                 (int) $report['remember_hashes_before'],
-                (int) $report['remember_hashes_cleared'],
+                $hashResult['keep'],
+                $hashResult['cleared'],
                 $sessionResult
             );
+            $report['verification_failures'] = ExpireMemberPasswordsSupport::formatVerificationFailures($failures);
+            $report['verification_passed'] = $failures === [];
         } catch (Throwable $e) {
             fwrite(STDERR, 'task_error=1' . "\n");
+            $report['verification_failures'] = 'task_error:1';
             $report['verification_passed'] = false;
         } finally {
             $this->printReport($report);
@@ -151,20 +156,38 @@ final class ExpireAllMemberPasswords
     }
 
     /**
-     * @param list<int> $expiredMemberIds
+     * Remove every RememberLoginHash that is not kept for an excluded member.
+     * Rows whose MemberID is missing, 0, or not an excluded member are cleared.
+     * A second run with nothing left to delete returns zero and still passes.
+     *
+     * @param list<int> $excludedMemberIds
+     * @return array{cleared: int, keep: int}
      */
-    private function clearRememberHashes(array $expiredMemberIds, int $rememberBefore): int
+    private function clearRememberHashes(array $excludedMemberIds, int $rememberBefore): array
     {
-        if ($rememberBefore === 0 || $expiredMemberIds === []) {
-            return 0;
-        }
-        $query = RememberLoginHash::get()->filter('MemberID', $expiredMemberIds);
-        $toClear = (int) $query->count();
-        if (!$this->dryRun && $toClear > 0) {
-            $query->removeAll();
+        if ($rememberBefore === 0) {
+            return ['cleared' => 0, 'keep' => 0];
         }
 
-        return $toClear;
+        /** @var list<object> $toDelete */
+        $toDelete = [];
+        $keep = 0;
+        foreach (RememberLoginHash::get() as $hash) {
+            $memberId = (int) $hash->MemberID;
+            if (!ExpireMemberPasswordsSupport::rememberHashShouldClear($memberId, $excludedMemberIds)) {
+                $keep++;
+                continue;
+            }
+            $toDelete[] = $hash;
+        }
+
+        if (!$this->dryRun) {
+            foreach ($toDelete as $hash) {
+                $hash->delete();
+            }
+        }
+
+        return ['cleared' => count($toDelete), 'keep' => $keep];
     }
 
     /**
@@ -427,7 +450,9 @@ final class ExpireAllMemberPasswords
 
     /**
      * @param list<int> $expiredMemberIds
+     * @param list<int> $excludedMemberIds
      * @param array{handler: string, supported: bool, cleared: int} $sessionResult
+     * @return list<string>
      */
     private function verify(
         int $membersFound,
@@ -435,71 +460,52 @@ final class ExpireAllMemberPasswords
         int $membersExpired,
         int $membersFailed,
         array $expiredMemberIds,
+        array $excludedMemberIds,
         int $rememberBefore,
+        int $rememberKeep,
         int $rememberCleared,
         array $sessionResult
-    ): bool {
+    ): array {
         if ($this->dryRun) {
-            return true;
+            return [];
         }
 
-        if ($membersFailed > 0) {
-            return false;
-        }
-
-        $target = $membersFound - $membersExcluded;
-        if ($membersExpired !== $target) {
-            return false;
-        }
-
-        if ($rememberCleared > $rememberBefore) {
-            return false;
-        }
-
-        /** @var list<int> $excludedIds */
-        $excludedIds = [];
+        $membersStillActive = 0;
         foreach (Member::get() as $member) {
-            if (!$member instanceof Member) {
-                continue;
-            }
-            if (ExpireMemberPasswordsSupport::isExcluded((string) $member->Email, $this->excludeEmails)) {
-                $excludedIds[] = (int) $member->ID;
-            }
-        }
-
-        $rememberAfter = (int) RememberLoginHash::get()->count();
-        $rememberForExcluded = $excludedIds === []
-            ? 0
-            : (int) RememberLoginHash::get()->filter('MemberID', $excludedIds)->count();
-
-        if ($rememberAfter !== $rememberForExcluded) {
-            return false;
-        }
-
-        if ($expiredMemberIds !== [] && $rememberCleared > 0) {
-            $leftOnExpired = (int) RememberLoginHash::get()->filter('MemberID', $expiredMemberIds)->count();
-            if ($leftOnExpired !== 0) {
-                return false;
-            }
-        }
-
-        foreach (Member::get() as $member) {
-            if (!$member instanceof Member) {
+            if (!$member instanceof Member || !$member->exists()) {
                 continue;
             }
             if (ExpireMemberPasswordsSupport::isExcluded((string) $member->Email, $this->excludeEmails)) {
                 continue;
             }
             if (!$member->isPasswordExpired()) {
-                return false;
+                $membersStillActive++;
             }
         }
 
-        if (!$sessionResult['supported'] && !$this->allowSessionsUntouched) {
-            return false;
-        }
+        $rememberAfter = (int) RememberLoginHash::get()->count();
+        $leftOnExpired = $expiredMemberIds === []
+            ? 0
+            : (int) RememberLoginHash::get()->filter('MemberID', $expiredMemberIds)->count();
+        $keptAfter = $excludedMemberIds === []
+            ? 0
+            : (int) RememberLoginHash::get()->filter('MemberID', $excludedMemberIds)->count();
 
-        return true;
+        return ExpireMemberPasswordsSupport::verificationFailures(
+            $membersFound,
+            $membersExcluded,
+            $membersExpired,
+            $membersFailed,
+            $membersStillActive,
+            $rememberBefore,
+            $rememberKeep,
+            $rememberCleared,
+            $rememberAfter,
+            $keptAfter,
+            $leftOnExpired,
+            (bool) $sessionResult['supported'],
+            $this->allowSessionsUntouched
+        );
     }
 
     /**
