@@ -1,0 +1,4 @@
+paths:
+  .github/workflows/password-expire.yml:
+    ignore:
+      - 'property "job_workflow_sha" is not defined'

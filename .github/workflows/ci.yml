@@ -31,6 +31,9 @@ jobs:
       - name: Guard script tests
         run: bash test/guard.test.sh
 
+      - name: Reusable workflow action path tests
+        run: bash test/workflow-actions.test.sh
+
       - name: Install actionlint
         env:
           ACTIONLINT_VERSION: "1.7.12"
@@ -43,3 +46,14 @@ jobs:
 
       - name: actionlint
         run: actionlint -color
+
+  call-reusable-workflow:
+  # Proves workflow_call resolves actions/ssh from this repository (not the caller workspace).
+  # The job ends at SSH config validation because the smoke environment has no SiteHost vars.
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/password-expire.yml
+    with:
+      environment: reusable-workflow-smoke
+      dry_run: true
+    secrets:
+      SITEHOST_SSH_PRIVATE_KEY: ''
