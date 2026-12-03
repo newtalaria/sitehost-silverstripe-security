@@ -1,0 +1,107 @@
+name: Expire Silverstripe member passwords
+description: >-
+  SSH to a SiteHost container and force every Member to change password on next
+  login. Set the same SiteHost variables on the job as sitehost-silverstripe.
+inputs:
+  environment:
+    description: GitHub environment name for this container.
+    required: true
+  dry_run:
+    description: When true, report counts only and make no changes.
+    required: false
+    default: "true"
+  confirm:
+    description: Must match environment when dry_run is false.
+    required: false
+    default: ""
+  exclude_emails:
+    description: Optional comma or newline separated member emails to exclude.
+    required: false
+    default: ""
+outputs:
+  report:
+    description: Key=value lines from the remote task (counts only).
+    value: ${{ steps.remote.outputs.stdout }}
+runs:
+  using: composite
+  steps:
+    - name: Guard dry run and confirmation
+      shell: bash
+      env:
+        ENVIRONMENT: ${{ inputs.environment }}
+        DRY_RUN: ${{ inputs.dry_run }}
+        CONFIRM: ${{ inputs.confirm }}
+      run: |
+        set -euo pipefail
+        if [[ ! "$ENVIRONMENT" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$ ]]; then
+          echo "environment must match [A-Za-z0-9][A-Za-z0-9_.-]{0,62}." >&2
+          exit 1
+        fi
+        case "${DRY_RUN,,}" in
+          true|1|yes) exit 0 ;;
+          false|0|no) ;;
+          *)
+            echo "dry_run must be true or false." >&2
+            exit 1
+            ;;
+        esac
+        if [[ "$CONFIRM" != "$ENVIRONMENT" ]]; then
+          echo "Type ${ENVIRONMENT} in confirm to expire passwords on this environment." >&2
+          exit 1
+        fi
+
+    - name: Normalize configuration
+      uses: ./actions/ssh
+      env:
+        SITEHOST_SSH_PORT_RAW: ${{ env.SITEHOST_SSH_PORT_RAW }}
+        SITEHOST_SSH_HOST_RAW: ${{ env.SITEHOST_SSH_HOST_RAW }}
+        SITEHOST_SSH_USER_RAW: ${{ env.SITEHOST_SSH_USER_RAW }}
+        SITEHOST_SSH_HOST_FINGERPRINT_RAW: ${{ env.SITEHOST_SSH_HOST_FINGERPRINT_RAW }}
+        SITEHOST_SSH_PRIVATE_KEY_RAW: ${{ env.SITEHOST_SSH_PRIVATE_KEY_RAW }}
+        SITEHOST_APP_PATH: ${{ env.SITEHOST_APP_PATH }}
+        SITEHOST_CONTAINER: ${{ env.SITEHOST_CONTAINER }}
+        SITEHOST_STACK: ${{ env.SITEHOST_STACK }}
+        SITEHOST_CLIENT_ID: ${{ env.SITEHOST_CLIENT_ID }}
+        SITEHOST_SERVER: ${{ env.SITEHOST_SERVER }}
+        SITEHOST_SITE_URL: ${{ env.SITEHOST_SITE_URL }}
+      with:
+        script: configure-env.sh
+
+    - name: Check SSH configuration
+      uses: ./actions/ssh
+      env:
+        REQUIRE_CONFIG: operate
+        DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
+      with:
+        script: require-config.sh
+
+    - name: Expire member passwords
+      id: remote
+      uses: ./actions/ssh
+      env:
+        PASSWORD_EXPIRE_DRY_RUN: ${{ inputs.dry_run }}
+        PASSWORD_EXPIRE_EXCLUDE_EMAILS: ${{ inputs.exclude_emails }}
+        SITEHOST_APP_PATH: ${{ env.SITEHOST_APP_PATH }}
+      with:
+        script: remote-password-expire.sh
+        command_timeout: 15m
+        capture_stdout: "true"
+        env_names: SITEHOST_APP_PATH PASSWORD_EXPIRE_DRY_RUN PASSWORD_EXPIRE_EXCLUDE_EMAILS
+
+    - name: Write job summary
+      shell: bash
+      env:
+        REPORT: ${{ steps.remote.outputs.stdout }}
+        ENVIRONMENT: ${{ inputs.environment }}
+        DRY_RUN: ${{ inputs.dry_run }}
+      run: |
+        set -euo pipefail
+        {
+          echo "### Force password change"
+          echo
+          echo "Environment \`${ENVIRONMENT}\`. Dry run \`${DRY_RUN}\`."
+          echo
+          echo '```'
+          printf '%s\n' "$REPORT" | grep -E '^[a-z_]+=' || true
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"

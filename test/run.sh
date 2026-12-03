@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+php "${root}/test/expire-support.test.php"
+bash "${root}/test/guard.test.sh"
+echo "All tests passed."

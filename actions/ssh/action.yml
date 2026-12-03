@@ -1,0 +1,110 @@
+name: SiteHost security SSH
+description: >-
+  Run security operations on a SiteHost Silverstripe container over SSH with
+  strict host-key checking.
+author: Talaria
+branding:
+  icon: shield
+  color: red
+inputs:
+  script:
+    description: Whitelisted script. configure-env.sh, require-config.sh, or remote-password-expire.sh.
+    required: true
+  command_timeout:
+    description: Timeout for the remote script.
+    required: false
+    default: 15m
+  env_names:
+    description: Space-separated environment variable names to export into the remote script.
+    required: false
+    default: ""
+  capture_stdout:
+    description: Return remote stdout as an output.
+    required: false
+    default: "false"
+outputs:
+  stdout:
+    description: Remote stdout when capture_stdout is true.
+    value: ${{ steps.remote.outputs.stdout }}
+runs:
+  using: composite
+  steps:
+    - name: Build SSH payload
+      id: payload
+      if: inputs.script != 'configure-env.sh' && inputs.script != 'require-config.sh'
+      shell: bash
+      env:
+        SCRIPT_NAME: ${{ inputs.script }}
+        ENV_NAMES: ${{ inputs.env_names }}
+        PAYLOAD_PATH: ${{ runner.temp }}/sitehost-security-payload.sh
+      run: |
+        set -euo pipefail
+        case "$SCRIPT_NAME" in
+          remote-password-expire.sh) ;;
+          *)
+            echo "Unknown remote script: ${SCRIPT_NAME}" >&2
+            exit 1
+            ;;
+        esac
+        names=()
+        # shellcheck disable=SC2086
+        for name in $ENV_NAMES; do
+          if [[ ! "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+            echo "Refusing to export ${name}" >&2
+            exit 1
+          fi
+          names+=("$name")
+        done
+        if [[ "$SCRIPT_NAME" == "remote-password-expire.sh" ]]; then
+          repo_root="$(cd "$GITHUB_ACTION_PATH/../.." && pwd)"
+          support_b64="$(base64 -w0 "${repo_root}/php/ExpireMemberPasswordsSupport.php" | tr -d '\n')"
+          main_b64="$(base64 -w0 "${repo_root}/php/ExpireAllMemberPasswords.php" | tr -d '\n')"
+          body="$(mktemp)"
+          {
+            cat "$GITHUB_ACTION_PATH/lib.sh"
+            printf 'SECURITY_PHP_SUPPORT_B64=%q\n' "$support_b64"
+            printf 'SECURITY_PHP_MAIN_B64=%q\n' "$main_b64"
+            cat "$GITHUB_ACTION_PATH/remote-password-expire-payload.sh"
+            cat "$GITHUB_ACTION_PATH/remote-password-expire.sh"
+          } > "$body"
+          encoded="$(base64 < "$body" | tr -d '\n')"
+          exports=""
+          for name in "${names[@]}"; do
+            value="${!name-}"
+            escaped="${value//\'/\'\\\'\'}"
+            exports+="export ${name}='${escaped}'; "
+          done
+          printf "/bin/bash -c 'set -o pipefail; %secho %s | base64 -d | /bin/bash'\n" "$exports" "$encoded" > "$PAYLOAD_PATH"
+          rm -f "$body"
+          echo "payload_path=${PAYLOAD_PATH}" >> "$GITHUB_OUTPUT"
+        else
+          bash "$GITHUB_ACTION_PATH/ssh-payload.sh" \
+            "$GITHUB_ACTION_PATH/$SCRIPT_NAME" \
+            "$PAYLOAD_PATH" \
+            "${names[@]}"
+          echo "payload_path=${PAYLOAD_PATH}" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Run remote script
+      id: remote
+      if: success() && inputs.script != 'configure-env.sh' && inputs.script != 'require-config.sh'
+      uses: appleboy/ssh-action@2ead5e36573f08b82fbfce1504f1a4b05a647c6f # v1.2.2
+      with:
+        host: ${{ env.SITEHOST_SSH_HOST }}
+        username: ${{ env.SITEHOST_SSH_USER }}
+        key: ${{ env.SITEHOST_SSH_PRIVATE_KEY }}
+        port: ${{ env.SITEHOST_SSH_PORT }}
+        fingerprint: ${{ env.SITEHOST_SSH_HOST_FINGERPRINT }}
+        command_timeout: ${{ inputs.command_timeout }}
+        script_path: ${{ steps.payload.outputs.payload_path }}
+        capture_stdout: ${{ inputs.capture_stdout }}
+
+    - name: Normalize configuration
+      if: success() && inputs.script == 'configure-env.sh'
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/configure-env.sh"
+
+    - name: Check configuration
+      if: success() && inputs.script == 'require-config.sh'
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/require-config.sh"
