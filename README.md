@@ -2,7 +2,9 @@
 
 Operational security workflows for Silverstripe sites on SiteHost containers. The first operation forces every **Member** to choose a new password at next login.
 
-Pin `@v1` once this repository is tagged.
+Pin `@v1` once this repository is tagged (or pin a commit SHA until then).
+
+Reusable workflow runs check out **this repository** at `github.workflow_sha` (the same commit as the workflow ref you pin on `uses: …/password-expire.yml@…`), then run `actions/ssh` and embed PHP from that checkout. Callers do not supply this repository in their own checkout.
 
 SSH, secret names, GitHub environment layout, and variable names match [sitehost-silverstripe](https://github.com/newtalaria/sitehost-silverstripe). Database credentials stay on the container; this toolkit never reads `SS_DATABASE_*` in GitHub Actions.
 
@@ -66,6 +68,8 @@ Always run with `dry_run: true` first.
 ## Call from a site repository
 
 ### Reusable workflow
+
+Use the same ref on the workflow pin (`@v1` or a commit SHA). The called workflow checks out this repository at that commit before SSH runs.
 
 ```yaml
 name: Force password change
